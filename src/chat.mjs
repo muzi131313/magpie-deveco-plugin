@@ -5,14 +5,16 @@
 //      （AI SDK 按标准拼 `${baseURL}/chat/completions` 进来，这里按 body.stream 改）
 //   ② 换真 token：删掉 AI SDK 发的占位 Authorization，注入 deveco access token
 //   ③ 补头：lang:en / Chat-Id（会话级固定）/ X-DevEco-Improvement-Enabled:false
-//   ④ 401 时尝试 HTTP 刷新一次再重发（token 30 分钟过期，热路径上必须自愈）
+//   ④ Accept 按路径强制改写（流式 text/event-stream / 非流式 application/json，上游错配回 406）
+//   ⑤ 401 时尝试 HTTP 刷新一次再重发（token 30 分钟过期，热路径上必须自愈）
+//   ⑥ 406 时纠正 Accept 重发一次（兜底：宿主层改了 Accept 语义时不让整个请求挂掉）
 //
 // ⚠ SSE 原样透传：不 clone 流（会缓冲住整条流）。只有非流式响应才读 body 判错。
 // ⚠ 不做本地额度闸：额度窗口由宿主路由（usage.windows），烧穿了上游回错即可（第一版）。
 
 import { randomUUID } from "node:crypto"
 import { MAAS_BASE, ERROR_CODES, CHAT_TIMEOUT_MS } from "./constants.mjs"
-import { upstreamPath, modelOf } from "./pure.mjs"
+import { upstreamPath, modelOf, acceptForPath } from "./pure.mjs"
 import { getUsableToken, readDevecoToken } from "./token.mjs"
 
 // Chat-Id 按会话固定：键是 x-deveco-session / x-session-affinity（与 deveco 拦截器一致），
@@ -69,6 +71,8 @@ export async function chatFetch({ input, init, credential, log }) {
     headers.delete("authorization")
     headers.delete("Authorization")
     if (token) headers.set("authorization", `Bearer ${token}`)
+    // ⚠ 上游按端点校验 Accept：发 application/json 到流式端点、或反过来都回 406。强制按路径改。
+    headers.set("Accept", acceptForPath(path))
     headers.set("lang", "en")
     const { id, session } = chatIdFor(headers)
     headers.set("Chat-Id", id)
@@ -104,7 +108,20 @@ export async function chatFetch({ input, init, credential, log }) {
     })
   }
 
-  // ③ 401：HTTP 刷新一次重发（刷新在 token.mjs）
+  // ③ 406 兜底：上游因 Accept 不匹配拒绝 —— 换正确 Accept 重发一次。
+  //    正常路径已按 path 强制改写，这里只兜宿主改语义/上游加严的情况。
+  if (res.status === 406) {
+    try { await res.text().catch(() => {}) } catch {}
+    try {
+      res = await tryOnce(token)
+    } catch (e) {
+      return jsonResponse(503, {
+        error: { message: `连接 DevEco 上游失败：${e?.message ?? e}`, type: "api_error", code: ERROR_CODES.upstreamUnavailable },
+      })
+    }
+  }
+
+  // ④ 401：HTTP 刷新一次重发（刷新在 token.mjs）
   if (res.status === 401) {
     try { await res.text().catch(() => {}) } catch {}
     const usable = await getUsableToken().catch(() => null)

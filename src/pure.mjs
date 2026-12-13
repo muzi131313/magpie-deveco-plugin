@@ -55,6 +55,16 @@ export function upstreamPath(body) {
   return stream ? "/chat/completions" : "/no-stream/chat/completions"
 }
 
+/**
+ * 上游 MaaS 对 Accept 头是**端点绑定**校验（2026-12-13 实测矩阵，任一错配回 406）：
+ *   /chat/completions        只认 text/event-stream（或通配）
+ *   /no-stream/chat/...      只认 application/json（或无头/通配）
+ * AI SDK / WorkBuddy 默认发 Accept: application/json，流式请求必挂 —— 必须按路径强制改写。
+ */
+export function acceptForPath(path) {
+  return path.includes("no-stream") ? "application/json" : "text/event-stream"
+}
+
 /** 从请求 body 里取 model（供路径/日志用）。 */
 export function modelOf(body) {
   try {

@@ -15,3 +15,7 @@
 
 - 续期改为 HTTP 直刷：读 `~/.config/deveco/token.enc` 解密 JWT（exp 约 30 天），调华为 `jwToken/check`（`refresh: true` + `jwtToken` 头）换新 accessToken。实测返回的新 token 可直接打推理/额度接口。
 - JWT 过期/网络失败时回退借道 `deveco run`（原逻辑保留作兜底）。
+
+## 0.2.1（2026-12-13）
+
+- 修复 WorkBuddy 使用 deveco 模型直接失败（406）：华为 MaaS 按端点校验 `Accept`，流式只认 `text/event-stream`、非流式只认 `application/json`，错配回 406。插件之前原样透传宿主的 `Accept: application/json`，流式必挂。现按路径强制改写 Accept，并对 406 做一次纠正重试兜底。
