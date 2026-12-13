@@ -15,13 +15,15 @@
 
 ```
 ~/.local/share/deveco/auth.json   access/refresh 密文 + expires + isRealName
+~/.config/deveco/token.enc        JWT 密文（exp 约 30 天，内嵌 access_token + refresh_token）
 ~/.config/deveco/token.dek        DEK 密文（KEK 加密）
 ~/.config/deveco/keys/kek-v1.bin  32B KEK
 ```
 
-解密链：KEK →(AES-256-GCM)→ DEK →(AES-256-GCM)→ access token。
-在 magpie 里点「读取本机 DevEco 登录态」完成登录；token 30 分钟过期，refresh 密文为空、
-续期端点未公开，所以第一版靠借道 `deveco run`（它启动时自刷新）续期——刷不到就如实
+解密链：KEK →(AES-256-GCM)→ DEK →(AES-256-GCM)→ 明文。
+在 magpie 里点「读取本机 DevEco 登录态」完成登录；access token 30 分钟过期，
+插件用 JWT 调华为 `jwToken/check`（`refresh: true` 头）HTTP 直刷换新 access；
+JWT 过期则回退借道 `deveco run`（它启动时自刷新并落盘新值）。刷不到就如实
 标记过期，不伪造凭据。
 
 前置要求：终端里能跑 `deveco`（`@deveco/deveco-code`），且已登录华为账号（需实名）。

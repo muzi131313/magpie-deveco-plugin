@@ -5,7 +5,7 @@
 //      （AI SDK 按标准拼 `${baseURL}/chat/completions` 进来，这里按 body.stream 改）
 //   ② 换真 token：删掉 AI SDK 发的占位 Authorization，注入 deveco access token
 //   ③ 补头：lang:en / Chat-Id（会话级固定）/ X-DevEco-Improvement-Enabled:false
-//   ④ 401 时尝试借道刷新一次再重发（token 30 分钟过期，热路径上必须自愈）
+//   ④ 401 时尝试 HTTP 刷新一次再重发（token 30 分钟过期，热路径上必须自愈）
 //
 // ⚠ SSE 原样透传：不 clone 流（会缓冲住整条流）。只有非流式响应才读 body 判错。
 // ⚠ 不做本地额度闸：额度窗口由宿主路由（usage.windows），烧穿了上游回错即可（第一版）。
@@ -87,7 +87,7 @@ export async function chatFetch({ input, init, credential, log }) {
 
   // ① 先用 magpie 凭据里的 token 发（login 时回写的新鲜值）
   let token = credential?.access || ""
-  // ② 凭据过期/将过期就先借道刷新再读（热路径自愈）
+  // ② 凭据过期/将过期就先 HTTP 刷新再读（热路径自愈）
   const stored = readDevecoToken()
   if (stored && stored.expires - Date.now() <= 60_000) {
     const usable = await getUsableToken().catch(() => null)
@@ -104,7 +104,7 @@ export async function chatFetch({ input, init, credential, log }) {
     })
   }
 
-  // ③ 401：借道刷新一次重发（刷新在 token.mjs，同一时刻只借一次）
+  // ③ 401：HTTP 刷新一次重发（刷新在 token.mjs）
   if (res.status === 401) {
     try { await res.text().catch(() => {}) } catch {}
     const usable = await getUsableToken().catch(() => null)

@@ -3,9 +3,10 @@
 // 登录态不在 magpie 里：本机 deveco CLI 登录后，access token（30 分钟过期）存在
 // ~/.local/share/deveco/auth.json（KEK->DEK->token 两层 AES-256-GCM）。
 // 本插件的 login = 读并解密那份存储，把明文 token 回写给 magpie 凭据；
-// loader 每次请求前重读存储校准（过期借道 `deveco run` 触发 deveco 自刷新）。
+// loader 每次请求前重读存储校准（过期 HTTP 直刷 jwToken/check，JWT 过期才借道刷新）。
 //
-// ⚠ access 30 分钟一过期：refresh 密文为空，续期端点未公开 —— 第一版靠借道 deveco CLI 刷新。
+// ⚠ access 30 分钟一过期：JWT（~/.config/deveco/token.enc，exp 约 30 天）是续期凭据，
+//    HTTP 刷新失败回退借道 `deveco run` 让 deveco 自刷新并落盘新值。
 // ⚠ 额度是账号级共享池（5 亿/天，截图实测）：deveco 本身与经 magpie 的请求共用同一池。
 
 import { randomUUID } from "node:crypto"
@@ -41,7 +42,7 @@ export const DevecoAuthPlugin = async ({ client, magpie } = {}) => {
       provider: PROVIDER,
       icon: ICON,
       maxConcurrency: 4,
-      // 提前 5 分钟尝试刷新（refresh 实现里会借道 deveco CLI）
+      // 提前 5 分钟尝试刷新（refresh 实现里 HTTP 直刷 jwToken/check）
       refreshLead: 300_000,
 
       methods: [
@@ -77,9 +78,8 @@ export const DevecoAuthPlugin = async ({ client, magpie } = {}) => {
         },
       ],
 
-      // 续期：借道 deveco CLI（它启动时 ensureValidToken），再重读存储。
-      // 借不到（deveco 不在 PATH / 未登录）就如实返回 undefined，让宿主标记账号过期，
-      // 不伪造 refresh_token 蒙混。
+      // 续期：HTTP 直刷 jwToken/check（JWT 未过期时）；JWT 过期回退借道 deveco CLI。
+      // 都刷不到就如实返回 undefined，让宿主标记账号过期，不伪造 token 蒙混。
       async refresh() {
         const usable = await getUsableToken().catch(() => null)
         if (!usable) return undefined

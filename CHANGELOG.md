@@ -10,3 +10,8 @@
 - 目录：静态表兜底 + `modelConfig` 活目录（protocol=openai 组）。
 
 已知限制：access 30 分钟过期，refresh 密文为空、续期端点未公开，第一版靠借道 deveco CLI 刷新。
+
+## 0.2.0（2026-12-13）
+
+- 续期改为 HTTP 直刷：读 `~/.config/deveco/token.enc` 解密 JWT（exp 约 30 天），调华为 `jwToken/check`（`refresh: true` + `jwtToken` 头）换新 accessToken。实测返回的新 token 可直接打推理/额度接口。
+- JWT 过期/网络失败时回退借道 `deveco run`（原逻辑保留作兜底）。
