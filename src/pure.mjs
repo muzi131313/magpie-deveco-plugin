@@ -117,5 +117,27 @@ function parseResetMs(s) {
   return Number.isFinite(ms) ? ms : undefined
 }
 
+/**
+ * 上游 Session-Id 头长度上限 **32**（2026-12-13 实测：33 即 400「Session-Id is too long」）。
+ * WorkBuddy 的 sessionID 是带横线的 UUID（36 字符），原样透传必超 —— 哈希成 32 位 hex。
+ * 哈希而非截断：保证不同会话不撞、同一会话稳定（亲和不丢）。Chat-Id 本就是 32hex，本函数兼容。
+ */
+export function normalizeSessionId(raw) {
+  const s = String(raw ?? "").trim()
+  if (!s) return ""
+  if (/^[0-9a-f]{32}$/i.test(s)) return s.toLowerCase()
+  // FNV-1a 64 位两次拼 128 位再取 32 hex —— 纯函数无 IO，足够做亲和键。
+  let h1 = 0xcbf29ce484222325n
+  let h2 = 0x84222325cbf29ce4n
+  const prime = 0x100000001b3n
+  const mask = (1n << 64n) - 1n
+  for (let i = 0; i < s.length; i++) {
+    const c = BigInt(s.charCodeAt(i))
+    h1 = ((h1 ^ c) * prime) & mask
+    h2 = ((h2 ^ (c + BigInt(i))) * prime) & mask
+  }
+  return (h1.toString(16).padStart(16, "0") + h2.toString(16).padStart(16, "0")).slice(0, 32)
+}
+
 /** apiKey 占位值：AI SDK 会用它拼 Authorization，我们在 fetch 里删掉换真 token。 */
 export const PLACEHOLDER_KEY = "deveco-oauth"

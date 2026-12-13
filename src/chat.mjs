@@ -14,7 +14,7 @@
 
 import { randomUUID } from "node:crypto"
 import { MAAS_BASE, ERROR_CODES, CHAT_TIMEOUT_MS } from "./constants.mjs"
-import { upstreamPath, modelOf, acceptForPath } from "./pure.mjs"
+import { upstreamPath, modelOf, acceptForPath, normalizeSessionId } from "./pure.mjs"
 import { getUsableToken, readDevecoToken } from "./token.mjs"
 
 // Chat-Id 按会话固定：键是 x-deveco-session / x-session-affinity（与 deveco 拦截器一致），
@@ -76,7 +76,8 @@ export async function chatFetch({ input, init, credential, log }) {
     headers.set("lang", "en")
     const { id, session } = chatIdFor(headers)
     headers.set("Chat-Id", id)
-    if (session) headers.set("Session-Id", session)
+    // ⚠ 上游 Session-Id 上限 32 字符（33 即 400）。宿主 sessionID 是 36 位带横线 UUID，原样透传必挂 —— 哈希成 32hex。
+    if (session) headers.set("Session-Id", normalizeSessionId(session))
     else headers.delete("Session-Id")
     headers.set("X-DevEco-Improvement-Enabled", "false")
     if (!headers.has("content-type") && bodyText) headers.set("content-type", "application/json")

@@ -152,7 +152,7 @@ export const DevecoAuthPlugin = async ({ client, magpie } = {}) => {
     "chat.headers": async (input, output) => {
       const id = input?.model?.providerID ?? input?.provider?.info?.id
       if (id !== PROVIDER || !input?.sessionID) return
-      output.headers["x-deveco-session"] = String(input.sessionID).slice(0, 128)
+      output.headers["x-deveco-session"] = String(input.sessionID).slice(0, 512)
     },
   }
 }

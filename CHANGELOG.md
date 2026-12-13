@@ -19,3 +19,7 @@
 ## 0.2.1（2026-12-13）
 
 - 修复 WorkBuddy 使用 deveco 模型直接失败（406）：华为 MaaS 按端点校验 `Accept`，流式只认 `text/event-stream`、非流式只认 `application/json`，错配回 406。插件之前原样透传宿主的 `Accept: application/json`，流式必挂。现按路径强制改写 Accept，并对 406 做一次纠正重试兜底。
+
+## 0.2.2（2026-12-13）
+
+- 修复 WorkBuddy 406 修好后紧接着的 400「Session-Id is too long」：上游 Session-Id 上限 32 字符，WorkBuddy 的 36 位带横线 UUID 原样透传必超。现哈希成 32 位 hex（亲和不丢），`x-deveco-session` 截断放宽到 512。
