@@ -23,3 +23,7 @@
 ## 0.2.2（2026-12-13）
 
 - 修复 WorkBuddy 406 修好后紧接着的 400「Session-Id is too long」：上游 Session-Id 上限 32 字符，WorkBuddy 的 36 位带横线 UUID 原样透传必超。现哈希成 32 位 hex（亲和不丢），`x-deveco-session` 截断放宽到 512。
+
+## 0.2.3（2026-12-13）
+
+- 修复同根因的第二个头：上游对 `X-DevEco-Session` 同样设 32 字符上限（`x-session-affinity` 不校验）。0.2.2 只归一了发出的 `Session-Id`，宿主透传的 `x-deveco-session` 原头仍超长被上游拒（400「X-DevEco-Session is too long」）。现三个会话头统一归一为同一 32hex 值，无会话时全删。

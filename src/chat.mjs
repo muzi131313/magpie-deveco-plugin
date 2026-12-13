@@ -6,8 +6,9 @@
 //   ② 换真 token：删掉 AI SDK 发的占位 Authorization，注入 deveco access token
 //   ③ 补头：lang:en / Chat-Id（会话级固定）/ X-DevEco-Improvement-Enabled:false
 //   ④ Accept 按路径强制改写（流式 text/event-stream / 非流式 application/json，上游错配回 406）
-//   ⑤ 401 时尝试 HTTP 刷新一次再重发（token 30 分钟过期，热路径上必须自愈）
-//   ⑥ 406 时纠正 Accept 重发一次（兜底：宿主层改了 Accept 语义时不让整个请求挂掉）
+//   ⑤ Session-Id / X-DevEco-Session 归一化为 32hex（上游上限 32，宿主 UUID 36 位直传必 400）
+//   ⑥ 401 时尝试 HTTP 刷新一次再重发（token 30 分钟过期，热路径上必须自愈）
+//   ⑦ 406 时纠正 Accept 重发一次（兜底：宿主层改了 Accept 语义时不让整个请求挂掉）
 //
 // ⚠ SSE 原样透传：不 clone 流（会缓冲住整条流）。只有非流式响应才读 body 判错。
 // ⚠ 不做本地额度闸：额度窗口由宿主路由（usage.windows），烧穿了上游回错即可（第一版）。
@@ -76,9 +77,19 @@ export async function chatFetch({ input, init, credential, log }) {
     headers.set("lang", "en")
     const { id, session } = chatIdFor(headers)
     headers.set("Chat-Id", id)
-    // ⚠ 上游 Session-Id 上限 32 字符（33 即 400）。宿主 sessionID 是 36 位带横线 UUID，原样透传必挂 —— 哈希成 32hex。
-    if (session) headers.set("Session-Id", normalizeSessionId(session))
-    else headers.delete("Session-Id")
+    // ⚠ 上游对 Session-Id 与 X-DevEco-Session 都设 32 字符上限（实测 33 即 400）。
+    //    宿主 sessionID 是 36 位带横线 UUID —— 原样透传任何一个都挂。
+    //    统一归一为 32hex；x-session-affinity 上游不校验，但一并归一保持一致。
+    const norm = session ? normalizeSessionId(session) : ""
+    if (norm) {
+      headers.set("Session-Id", norm)
+      headers.set("x-deveco-session", norm)
+      if (headers.has("x-session-affinity")) headers.set("x-session-affinity", norm)
+    } else {
+      headers.delete("Session-Id")
+      headers.delete("x-deveco-session")
+      headers.delete("x-session-affinity")
+    }
     headers.set("X-DevEco-Improvement-Enabled", "false")
     if (!headers.has("content-type") && bodyText) headers.set("content-type", "application/json")
 
