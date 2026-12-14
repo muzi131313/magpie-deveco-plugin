@@ -11,6 +11,8 @@
 //   ⑦ 406 时纠正 Accept 重发一次（兜底：宿主层改了 Accept 语义时不让整个请求挂掉）
 //   ⑧ WaitingInLine（上游排队，2026-12-14 实测）退避后重发：立刻重发只会撞队尾，
 //      睡一个短退避（带随机抖动）再试，上限 3 次
+//   ⑨ 403「Too many requests」限流保护（2026-12-14 实测）：全局冷却 + 指数退避重试，
+//      耗尽后回 429 并把文案改写成限流措辞（否则 agent 会当 AUTH 失败报 "API key is invalid"）
 //
 // ⚠ SSE 原样透传：不 clone 流（会缓冲住整条流）。只有非流式响应才读 body 判错。
 // ⚠ 不做本地额度闸：额度窗口由宿主路由（usage.windows），烧穿了上游回错即可（第一版）。
@@ -19,6 +21,16 @@ import { randomUUID } from "node:crypto"
 import { MAAS_BASE, ERROR_CODES, CHAT_TIMEOUT_MS } from "./constants.mjs"
 import { upstreamPath, modelOf, acceptForPath, normalizeSessionId } from "./pure.mjs"
 import { getUsableToken, readDevecoToken } from "./token.mjs"
+import {
+  MAX_RETRIES,
+  isRateLimited,
+  backoffMs,
+  waitForGate,
+  markRateLimited,
+  markSuccess,
+  releaseOwner,
+  rateLimitedResponse,
+} from "./throttle.mjs"
 
 // Chat-Id 按会话固定：键是 x-deveco-session / x-session-affinity（与 deveco 拦截器一致），
 // 没有会话头时按请求随机生成。
@@ -112,6 +124,13 @@ export async function chatFetch({ input, init, credential, log }) {
     if (usable?.access) token = usable.access
   }
 
+  // ③ 限流闸：已有请求在负责退避自愈时，后续并发请求直接回 429（不干等 40s）
+  const gate = await waitForGate()
+  if (gate.blocked) {
+    log?.(`上游限流中（已有请求在退避），快速回 429，retry-after=${gate.retryAfterSec}s`, "info")
+    return rateLimitedResponse(gate.retryAfterSec)
+  }
+
   let res
   try {
     res = await tryOnce(token)
@@ -165,7 +184,58 @@ export async function chatFetch({ input, init, credential, log }) {
     }
   }
 
-  // ④ 401：HTTP 刷新一次重发（刷新在 token.mjs）
+  // ④ 403 限流：上游「Too many requests」。
+  //    读 body 确认是限流（不是别的 403），然后全局冷却 + 指数退避重试。
+  //    耗尽后回 429 + 限流文案 —— 绝不能把原始 403 透给宿主，否则 agent 报 "API key is invalid"。
+  if (res.status === 403) {
+    let body403 = ""
+    try { body403 = await res.clone().text() } catch {}
+    if (isRateLimited(body403)) {
+      log?.(`上游限流 403：${body403.slice(0, 160)}`, "info")
+      // 只让第一个撞墙的请求退避自愈；其余并发请求立刻 429。
+      // 否则每个请求各退 4 轮，重试本身继续给已限流的上游加压，实测要 40s 才失败。
+      let lastDelay = backoffMs(0)
+      const claim = markRateLimited(lastDelay)
+      if (!claim.owner) {
+        const retryAfterSec = Math.max(3, Math.ceil(claim.waitMs / 1000))
+        log?.(`已有请求负责退避，本请求快速回 429（retry-after=${retryAfterSec}s）`, "info")
+        return rateLimitedResponse(retryAfterSec)
+      }
+      let ok = false
+      for (let attempt = 0; attempt < MAX_RETRIES && !ok; attempt++) {
+        if (attempt > 0) lastDelay = backoffMs(attempt)
+        markRateLimited(lastDelay) // 续约全局冷却；owner 不变
+        log?.(`限流退避 ${lastDelay}ms（第 ${attempt + 1}/${MAX_RETRIES} 次）`, "info")
+        await new Promise((r) => setTimeout(r, lastDelay))
+        await waitForGate({ forRetry: true }) // 重试也走间隔闸，避免扎堆重发
+        try {
+          const retry = await tryOnce(token)
+          if (retry.status === 403) {
+            let body = ""
+            try { body = await retry.clone().text() } catch {}
+            if (!isRateLimited(body)) { res = retry; ok = true; break } // 非限流 403 原样透传
+            continue
+          }
+          res = retry
+          ok = true
+        } catch (e) {
+          return jsonResponse(503, {
+            error: { message: `连接 DevEco 上游失败：${e?.message ?? e}`, type: "api_error", code: ERROR_CODES.upstreamUnavailable },
+          })
+        }
+      }
+      // 只在自愈成功时释放 owner；重试耗尽则保留 owner 标记到冷却结束，
+      // 否则在途请求醒来后会各自认领 owner、再打 4 轮（实测 40s 的根因）。
+      if (ok) releaseOwner()
+      if (!ok) {
+        log?.(`限流重试耗尽（${MAX_RETRIES} 次），回 429 给宿主`, "warn")
+        return rateLimitedResponse(Math.ceil((lastDelay || 5000) / 1000))
+      }
+    }
+    // 不是限流的 403：原样透传（让宿主看到上游真实错误）
+  }
+
+  // ⑤ 401：HTTP 刷新一次重发（刷新在 token.mjs）
   if (res.status === 401) {
     try { await res.text().catch(() => {}) } catch {}
     const usable = await getUsableToken().catch(() => null)
@@ -183,6 +253,9 @@ export async function chatFetch({ input, init, credential, log }) {
       return res
     }
   }
+
+  // 成功：清掉限流冷却
+  if (res.ok) markSuccess()
 
   return res
 }

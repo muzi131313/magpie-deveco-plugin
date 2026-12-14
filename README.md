@@ -41,5 +41,6 @@ magpie plugin add /path/to/magpie-deveco-plugin
 ## 注意
 
 - 与 deveco 本身**共享同一个账号池**，两边同时跑会互相消耗 5 亿/天。
+- 上游按**单位时间请求数**限流（403 Too many requests，与额度无关）。插件 0.3.0 起会自动退避自愈；并发时只有一个请求重试，其余立刻收到 429 + `retry-after`，宿主应按该值退避后重试，不要误判成 key 失效。
 - 改源码必须 bump `package.json` 的 `version` 并删宿主快照，否则跑的是旧代码
   （magpie 把插件打包成快照，重启只复用快照——本机实测坑）。

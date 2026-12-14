@@ -35,3 +35,12 @@
 ## 0.2.5（2026-12-14）
 
 - 修正额度窗口字段语义：`amount` 明确为**剩余量**（与 loomy 的 windowsOf 约定一致），`display` 改为「剩余 / 总量 token 剩余」，与 `used`（百分比）和 `amount`/`limit` 三者自洽。之前 `display` 写的是已用量、`amount` 填剩余量，界面「剩余」与文案对不上。
+
+## 0.3.0（2026-12-14）
+
+- **403 限流保护**（新文件 `src/throttle.mjs`）：上游回 `403 Too many requests. Please retry later or set up a custom model.` 时，做全局冷却 + 指数退避重试（1s→2s→4s→8s，带 0~40% 抖动，最多 4 次）；耗尽后回 **429 + `rate_limited` 文案 + retry-after**，不再把原始 403 透给宿主。
+  - 起因：dsh 的 184 步 agent 循环连续打请求触发上游单位时间限流，403 被宿主标成 AUTH 错误、界面报「API key is invalid」，整轮任务失败。实测额度并未耗尽（当时仅 80%）。
+  - **单 owner 退避**：并发下只让第一个撞 403 的请求负责退避自愈，其余请求在闸口或 403 分支立即回 429（retry-after ≥3s）。否则每个请求各退 4 轮：6 并发实测 30 次上游请求、45s 后才有 2 个 429；现在 5 次上游请求、其余请求 1s 内失败。
+  - 全局冷却（进程级 `cooldownUntil`）+ `MIN_GAP_MS=300` 最小请求间隔闸（`waitForGate`），并在每次睡醒后**重查**冷却，避免先卡在间隔上的请求醒来绕过冷却。
+  - 自愈成功后 `markSuccess()` 清冷却并开 2.5s 保护期，让在途并发请求快速失败而不是一起重发；重试耗尽则保留 owner 到冷却结束。
+  - 实测：3 次 403 后恢复 → 1 个 200 + 5 个 429（retry-after=3s），全程 8.2s；持续 403 → 全部 429，仅 5 次上游调用，17.8s 后 owner 返回 retry-after=10s。
