@@ -1,6 +1,6 @@
 {
   "name": "magpie-plugin-deveco-auth",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "DevEco Code (Huawei) for magpie: expose the DevEco CLI built-in daily quota (GLM-5.3 / DeepSeek-V4.1-Flash-1017) as a magpie provider. Reads the local DevEco OAuth store (KEK->DEK AES-256-GCM), rewrites chat paths to Huawei MaaS (stream vs no-stream), injects Bearer/lang/Chat-Id headers, and shares the daily quota window via queryUsageQuota.",
   "type": "module",
   "main": "./index.mjs",

@@ -93,8 +93,10 @@ export function quotaWindow(payload) {
   const usedAbs = typeof first.used === "number" && first.used > 0 ? first.used : 0
   const remaining = typeof first.remaining === "number" ? first.remaining : Math.max(0, first.total - usedAbs)
   const resetsAt = parseResetMs(w.nextResetTime)
-  // ⚠ 宿主约定：`used` 是**百分比**（0-100），绝对量走 amount/limit。
-  //    写成已用量绝对值会被当百分比显示（实测 2060091%）。
+  // ⚠ 宿主约定（对照 loomy 的 windowsOf）：`used` 是**百分比**（0-100），
+  //    `amount` 是**剩余量**、`limit` 是总量 —— 三者语义必须一致，
+  //    否则界面「剩余」会显示成已用量（2026-12-14 实测踩到：amount 填了 remaining 但
+  //    display 写的是 used，两边对不上）。
   const percent = Math.round((100 * usedAbs) / first.total)
   return {
     name: "今日额度",
@@ -102,7 +104,8 @@ export function quotaWindow(payload) {
     amount: remaining,
     limit: first.total,
     unit: "token",
-    display: `${usedAbs.toLocaleString("en-US")} / ${first.total.toLocaleString("en-US")} token`,
+    // display 与 amount/limit 同语义：剩余 / 总量。用量与百分比交给宿主按 used 渲染。
+    display: `${remaining.toLocaleString("en-US")} / ${first.total.toLocaleString("en-US")} token 剩余`,
     ...(resetsAt ? { resetsAt } : {}),
   }
 }

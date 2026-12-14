@@ -31,3 +31,7 @@
 ## 0.2.4（2026-12-14）
 
 - 识别上游排队拒绝 `WaitingInLine`（406 系列，文案 "currently under high demand... position N of the queue"，与 Accept 406 区分开了）：退避（2s 起带抖动，上限 3 次）后重发；3 次仍排队则原样回 406 给宿主，不吞错。之前 406 一律立刻重发，排队时只会撞队尾。
+
+## 0.2.5（2026-12-14）
+
+- 修正额度窗口字段语义：`amount` 明确为**剩余量**（与 loomy 的 windowsOf 约定一致），`display` 改为「剩余 / 总量 token 剩余」，与 `used`（百分比）和 `amount`/`limit` 三者自洽。之前 `display` 写的是已用量、`amount` 填剩余量，界面「剩余」与文案对不上。
