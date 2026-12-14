@@ -27,3 +27,7 @@
 ## 0.2.3（2026-12-13）
 
 - 修复同根因的第二个头：上游对 `X-DevEco-Session` 同样设 32 字符上限（`x-session-affinity` 不校验）。0.2.2 只归一了发出的 `Session-Id`，宿主透传的 `x-deveco-session` 原头仍超长被上游拒（400「X-DevEco-Session is too long」）。现三个会话头统一归一为同一 32hex 值，无会话时全删。
+
+## 0.2.4（2026-12-14）
+
+- 识别上游排队拒绝 `WaitingInLine`（406 系列，文案 "currently under high demand... position N of the queue"，与 Accept 406 区分开了）：退避（2s 起带抖动，上限 3 次）后重发；3 次仍排队则原样回 406 给宿主，不吞错。之前 406 一律立刻重发，排队时只会撞队尾。

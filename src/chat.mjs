@@ -9,6 +9,8 @@
 //   ⑤ Session-Id / X-DevEco-Session 归一化为 32hex（上游上限 32，宿主 UUID 36 位直传必 400）
 //   ⑥ 401 时尝试 HTTP 刷新一次再重发（token 30 分钟过期，热路径上必须自愈）
 //   ⑦ 406 时纠正 Accept 重发一次（兜底：宿主层改了 Accept 语义时不让整个请求挂掉）
+//   ⑧ WaitingInLine（上游排队，2026-12-14 实测）退避后重发：立刻重发只会撞队尾，
+//      睡一个短退避（带随机抖动）再试，上限 3 次
 //
 // ⚠ SSE 原样透传：不 clone 流（会缓冲住整条流）。只有非流式响应才读 body 判错。
 // ⚠ 不做本地额度闸：额度窗口由宿主路由（usage.windows），烧穿了上游回错即可（第一版）。
@@ -120,16 +122,46 @@ export async function chatFetch({ input, init, credential, log }) {
     })
   }
 
-  // ③ 406 兜底：上游因 Accept 不匹配拒绝 —— 换正确 Accept 重发一次。
-  //    正常路径已按 path 强制改写，这里只兜宿主改语义/上游加严的情况。
+  // ③ 406 处理：先看 body 区分两种 406（2026-12-14 实测）：
+  //    - Accept 不匹配（"Accept ... is not supported"）：立刻纠正重发一次。
+  //    - WaitingInLine（"The model is currently under high demand. You are now in
+  //      position N of the queue."）：上游排队拒绝，立刻重发只会撞队尾 —— 退避
+  //      （2s 起、带抖动，上限 3 次）后再试。判据：body 含 WaitingInLine。
+  //    读 body 会消耗响应——非流式路径下 body 已在内存；流式 406 时上游回的是
+  //    纯文本错误（非 SSE 流），读完丢弃即可，不影响正常流式透传。
   if (res.status === 406) {
-    try { await res.text().catch(() => {}) } catch {}
-    try {
-      res = await tryOnce(token)
-    } catch (e) {
-      return jsonResponse(503, {
-        error: { message: `连接 DevEco 上游失败：${e?.message ?? e}`, type: "api_error", code: ERROR_CODES.upstreamUnavailable },
-      })
+    let body406 = ""
+    try { body406 = await res.clone().text() } catch {}
+    const inLine = /WaitingInLine/.test(body406)
+    if (inLine) {
+      log?.(`上游排队拒绝（WaitingInLine）：${body406.slice(0, 160)}`, "info")
+      let ok = false
+      for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+        const wait = 2000 * (attempt + 1) + Math.floor(Math.random() * 1000)
+        await new Promise((r) => setTimeout(r, wait))
+        try {
+          const retry = await tryOnce(token)
+          if (retry.status !== 406) { res = retry; ok = true; break }
+          else { try { await retry.text().catch(() => {}) } catch {} }
+        } catch (e) {
+          return jsonResponse(503, {
+            error: { message: `连接 DevEco 上游失败：${e?.message ?? e}`, type: "api_error", code: ERROR_CODES.upstreamUnavailable },
+          })
+        }
+      }
+      if (!ok) {
+        // 排队耗尽：把原始 406 原样回宿主（宿主按 406/排队语义处理），不吞错。
+        return new Response(body406, { status: 406, headers: { "content-type": "application/json" } })
+      }
+    } else {
+      // Accept 406：纠正重发一次（正常路径已按 path 强制改写，这里只兜宿主改语义的情况）
+      try {
+        res = await tryOnce(token)
+      } catch (e) {
+        return jsonResponse(503, {
+          error: { message: `连接 DevEco 上游失败：${e?.message ?? e}`, type: "api_error", code: ERROR_CODES.upstreamUnavailable },
+        })
+      }
     }
   }
 
