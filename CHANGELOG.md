@@ -44,3 +44,19 @@
   - 全局冷却（进程级 `cooldownUntil`）+ `MIN_GAP_MS=300` 最小请求间隔闸（`waitForGate`），并在每次睡醒后**重查**冷却，避免先卡在间隔上的请求醒来绕过冷却。
   - 自愈成功后 `markSuccess()` 清冷却并开 2.5s 保护期，让在途并发请求快速失败而不是一起重发；重试耗尽则保留 owner 到冷却结束。
   - 实测：3 次 403 后恢复 → 1 个 200 + 5 个 429（retry-after=3s），全程 8.2s；持续 403 → 全部 429，仅 5 次上游调用，17.8s 后 owner 返回 retry-after=10s。
+
+## 0.3.1（2026-12-15）
+
+修复：额度耗尽被误报成「API key is invalid」。
+
+- **现象**：dsh 会话里 DevEco 模型报红字 `API key is invalid`（AUTH），但密钥其实是好的。
+- **根因**：免费额度用完后上游返回 **403 + QuotaExhausted**（形如 `You have used up your free quota
+  for the current cycle (used 500674534 tokens)... reset at 2026-12-16 00:00:00`）。
+  旧代码的 403 分支只认 `isRateLimited`（Too many requests），额度耗尽被判「非限流 403」原样透传；
+  宿主把 403 统一归类为 AUTH 类错误，界面就显示成密钥失效。
+- **修法**：`throttle.mjs` 新增 `isQuotaExhausted()` 与 `quotaExhaustedResponse()`；
+  `chat.mjs` 的 403 分支优先判定额度耗尽，命中即回 **402 `quota_exhausted`**
+  （402 语义是计费/额度问题，宿主不会误判成 AUTH），文案带上游原文的已用 tokens 与重置时间。
+  重试路径里也加了同样判定 —— 途中撞额度耗尽立即停手，不再浪费剩余重试次数。
+- **验证**：用真实上游 403 body 实测，识别正确、限流 403 不误判、普通文本不误判，
+  返回文案：`已用 500674534 tokens。额度将于 2026-12-16 00:00:00 自动重置。`

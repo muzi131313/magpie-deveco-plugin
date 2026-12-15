@@ -121,6 +121,56 @@ export function throttleStats() {
 }
 
 /**
+ * 额度耗尽判定（2026-12-15 实锤）。
+ *
+ * DevEco 免费额度用完后上游返回 **403 + QuotaExhausted**，形如：
+ *   "You have used up your free quota for the current cycle (used 500674534 tokens).
+ *    Your quota will automatically reset at 2026-12-16 00:00:00."
+ *
+ * 这跟「限流」不是一回事：重试没用，只能等重置或换模型。但两者都是 403，
+ * 旧代码只认 isRateLimited → 额度耗尽被判「非限流 403」原样透传 →
+ * 宿主把 403 统一归类成 AUTH，agent 界面显示 "API key is invalid"（完全误导，
+ * 密钥是好的）。所以必须单独识别，并给出可执行的文案。
+ */
+export function isQuotaExhausted(bodyText) {
+  const s = String(bodyText ?? "")
+  return /QuotaExhausted/i.test(s)
+    || /used\s+up\s+your\s+free\s+quota/i.test(s)
+    || /quota\s+will\s+automatically\s+reset/i.test(s)
+}
+
+/**
+ * 额度耗尽时回给宿主的错误。
+ *
+ * 状态码选 402（Payment Required）而不是 403：
+ * 403 会被宿主归到 AUTH 类，界面直接显示「API key is invalid」；
+ * 402 语义就是「额度/计费问题」，宿主不会误判成密钥失效。
+ * 文案里带上上游原文的用量与重置时间，让人一眼知道该等还是该换模型。
+ */
+export function quotaExhaustedResponse(upstreamBody) {
+  let detail = ""
+  const raw = String(upstreamBody ?? "")
+  const used = raw.match(/used\s+([\d,]+)\s+tokens/i)
+  const reset = raw.match(/reset\s+at\s+([0-9T:\-\s.]+?)(?:[).,]|$)/i)
+  if (used) detail += `已用 ${used[1]} tokens。`
+  if (reset) detail += `额度将于 ${reset[1].trim()} 自动重置。`
+  const message = 'DevEco Code 本周期免费额度已耗尽，不是密钥问题（重试无效）。'
+    + detail
+    + ' 可等待重置后继续，或改用其他模型（如 magpie 下的免费/其它 provider 模型）。'
+  return new Response(
+    JSON.stringify({
+      error: {
+        message,
+        type: "insufficient_quota",
+        code: "quota_exhausted",
+        status: 402,
+      },
+    }),
+    { status: 402, headers: { "content-type": "application/json" } },
+  )
+}
+
+/**
  * 限流时回给宿主的错误（文案必须让 agent 认出是「限流、稍后重试」，
  * 不能让它当 AUTH 失败中断整个循环）。
  * 状态码用 429：宿主契约里 429 = 可退避、可换账号（ERROR-CODES.md 的 rate_limited）。

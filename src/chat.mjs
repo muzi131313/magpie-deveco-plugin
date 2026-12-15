@@ -24,6 +24,8 @@ import { getUsableToken, readDevecoToken } from "./token.mjs"
 import {
   MAX_RETRIES,
   isRateLimited,
+  isQuotaExhausted,
+  quotaExhaustedResponse,
   backoffMs,
   waitForGate,
   markRateLimited,
@@ -190,6 +192,12 @@ export async function chatFetch({ input, init, credential, log }) {
   if (res.status === 403) {
     let body403 = ""
     try { body403 = await res.clone().text() } catch {}
+    // ④a 额度耗尽（2026-12-15）：重试无效，必须给出可执行文案并回 402，
+    //     否则宿主把 403 归成 AUTH，界面显示 "API key is invalid"（密钥其实是好的）。
+    if (isQuotaExhausted(body403)) {
+      log?.(`上游额度耗尽：${body403.slice(0, 160)}`, "warn")
+      return quotaExhaustedResponse(body403)
+    }
     if (isRateLimited(body403)) {
       log?.(`上游限流 403：${body403.slice(0, 160)}`, "info")
       // 只让第一个撞墙的请求退避自愈；其余并发请求立刻 429。
@@ -213,6 +221,11 @@ export async function chatFetch({ input, init, credential, log }) {
           if (retry.status === 403) {
             let body = ""
             try { body = await retry.clone().text() } catch {}
+            // 重试途中额度耗尽：立刻停手，别把剩余重试次数浪费在一个不会自愈的错误上。
+            if (isQuotaExhausted(body)) {
+              log?.(`重试途中额度耗尽，停止重试：${body.slice(0, 160)}`, "warn")
+              return quotaExhaustedResponse(body)
+            }
             if (!isRateLimited(body)) { res = retry; ok = true; break } // 非限流 403 原样透传
             continue
           }
